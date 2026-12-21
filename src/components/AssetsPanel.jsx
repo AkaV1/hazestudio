@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   LuImport, LuType, LuSticker, LuSparkles, LuArrowLeftRight, LuMusic, LuPlus, LuPlay, LuPause,
   LuFilm, LuImage, LuMusic2, LuUpload, LuLoader, LuWandSparkles, LuCaptions, LuBrain,
@@ -9,9 +9,10 @@ import {
 import {
   TEXT_TEMPLATES, STICKER_CATEGORIES, EFFECTS, TRANSITIONS, LUTS, DEFAULT_TEXT_STYLE, fontCss,
 } from '../lib/presets.js';
-import { importFiles } from '../lib/media.js';
+import { importFiles, importFile, addSavedAudioToProject } from '../lib/media.js';
+import { listAudioLibrary, deleteAudioLibrary } from '../lib/db.js';
 import { Segmented } from './ui.jsx';
-import { AUDIO_LIBRARY, ensureLibraryAudio, previewLibraryAudio, stopPreview } from '../lib/synth.js';
+import { stopPreview } from '../lib/synth.js';
 import { assetPointerProps } from '../lib/assetDrag.js';
 import { shortTime } from '../lib/time.js';
 import { engine } from '../lib/engine.js';
@@ -314,67 +315,210 @@ function TransitionGlyph({ id }) {
 }
 
 // ------------------------------------------------------------------- Audio
+function audioAssetUrl(path) {
+  return new URL(path.startsWith('/') ? path.slice(1) : path, document.baseURI).toString();
+}
+
 function AudioTab() {
-  const [busy, setBusy] = useState(null);
-  const [playing, setPlaying] = useState(null);
+  const inputRef = useRef(null);
+  const previewRef = useRef(null);
+  const [packs, setPacks] = useState([]);
+  const [loadingCatalog, setLoadingCatalog] = useState(true);
+  const [catalogError, setCatalogError] = useState('');
+  const [category, setCategory] = useState('all');
+  const [query, setQuery] = useState('');
+  const [playingId, setPlayingId] = useState(null);
+  const [savedAudio, setSavedAudio] = useState([]);
+  const [loadingSaved, setLoadingSaved] = useState(true);
 
-  const add = async (id) => {
-    setBusy(id);
-    try {
-      const mediaId = await ensureLibraryAudio(id);
-      addAsset({ kind: 'audio', id: mediaId });
-    } catch {
-      toast('No se pudo generar el audio');
-    }
-    setBusy(null);
-  };
-  const preview = async (id) => {
-    engine.ensureAudio();
-    try {
-      const on = await previewLibraryAudio(id);
-      setPlaying(on ? id : null);
-    } catch {
-      toast('No se pudo reproducir');
-    }
+  const refreshSaved = async () => {
+    try { setSavedAudio((await listAudioLibrary()).sort((a, b) => b.created - a.created)); }
+    catch { toast('No se pudo cargar tu biblioteca guardada'); }
+    finally { setLoadingSaved(false); }
   };
 
-  const group = (g, title) => (
-    <>
-      <Title hint={g === 'music' ? 'Pistas generadas en tu dispositivo' : null}>{title}</Title>
+  useEffect(() => {
+    let active = true;
+    fetch(audioAssetUrl('kenney-audio/manifest.json'))
+      .then((response) => {
+        if (!response.ok) throw new Error('No se pudo cargar el catálogo de audio');
+        return response.json();
+      })
+      .then((manifest) => {
+        if (active) setPacks(manifest.packs || []);
+      })
+      .catch((error) => {
+        if (active) setCatalogError(error.message || 'No se pudo cargar el catálogo');
+      })
+      .finally(() => { if (active) setLoadingCatalog(false); });
+    refreshSaved();
+    return () => {
+      active = false;
+      if (previewRef.current) {
+        previewRef.current.pause();
+        previewRef.current = null;
+      }
+    };
+  }, []);
+
+  const files = packs.flatMap((pack) => (pack.files || []).map((file) => ({ ...file, packName: pack.name, category: pack.category, source: pack.source })));
+  const filtered = files.filter((file) => {
+    const categoryMatch = category === 'all' || file.category === category;
+    const term = query.trim().toLowerCase();
+    const queryMatch = !term || `${file.name} ${file.filename} ${file.packName}`.toLowerCase().includes(term);
+    return categoryMatch && queryMatch;
+  });
+
+  const togglePreview = (file) => {
+    if (previewRef.current) {
+      previewRef.current.pause();
+      previewRef.current = null;
+    }
+    if (playingId === file.id) {
+      setPlayingId(null);
+      return;
+    }
+    const audio = new Audio(audioAssetUrl(file.url));
+    previewRef.current = audio;
+    setPlayingId(file.id);
+    audio.onended = () => {
+      if (previewRef.current === audio) previewRef.current = null;
+      setPlayingId(null);
+    };
+    audio.onerror = () => {
+      toast('No se pudo reproducir este audio');
+      setPlayingId(null);
+    };
+    audio.play().catch(() => {
+      toast('No se pudo reproducir este audio');
+      setPlayingId(null);
+    });
+  };
+
+  const addCatalogAudio = async (file) => {
+    try {
+      const response = await fetch(audioAssetUrl(file.url));
+      if (!response.ok) throw new Error('No se pudo leer el archivo de audio');
+      const blob = await response.blob();
+      const importedId = await importFile(new File([blob], file.filename, { type: file.mime }));
+      if (importedId) {
+        addAsset({ kind: 'audio', id: importedId });
+        await refreshSaved();
+        toast('Audio añadido a la línea de tiempo');
+      }
+    } catch (error) {
+      toast(error.message || 'No se pudo añadir el audio');
+    }
+  };
+
+  const categories = [
+    { id: 'all', label: 'Todo' },
+    { id: 'music', label: 'Música' },
+    { id: 'effects', label: 'Efectos' },
+    { id: 'voice', label: 'Voces' },
+  ];
+
+  return (
+    <div className="h-full overflow-y-auto pb-4">
+      <div className="m-3 rounded-xl border border-line bg-panel2 p-3">
+        <div className="flex items-center gap-2 text-[13px] font-semibold">
+          <LuMusic size={16} className="text-accent" /> Biblioteca integrada CC0
+        </div>
+        <p className="mt-1 text-[11px] leading-relaxed text-muted">
+          Sonidos incluidos dentro de LineCut. Puedes escucharlos y añadirlos directamente a la línea de tiempo, incluso sin abrir otra página.
+        </p>
+        <div className="mt-3 flex gap-1 overflow-x-auto">
+          {categories.map((item) => (
+            <button key={item.id} type="button" onClick={() => setCategory(item.id)}
+              className={`shrink-0 rounded-full px-3 py-1.5 text-[11px] font-medium ${category === item.id ? 'bg-accent text-on-accent' : 'bg-hdr text-muted hover:text-white'}`}>
+              {item.label}
+            </button>
+          ))}
+        </div>
+        <input
+          type="search"
+          value={query}
+          onChange={(event) => setQuery(event.target.value)}
+          placeholder="Buscar sonidos, música o voces…"
+          className="mt-3 w-full rounded-lg border border-line bg-hdr px-3 py-2 text-[12px] text-white outline-none focus:border-accent"
+        />
+        <div className="mt-2 text-[10px] text-muted">
+          {loadingCatalog ? 'Preparando biblioteca…' : `${filtered.length} audios disponibles · licencia CC0`}
+        </div>
+      </div>
+
+      {catalogError && <p className="mx-3 rounded-lg bg-white/5 p-3 text-[11px] text-muted">{catalogError}</p>}
+      {!loadingCatalog && !catalogError && filtered.length === 0 && (
+        <p className="mx-3 rounded-lg bg-white/5 p-3 text-[11px] text-muted">No se encontraron audios con esa búsqueda.</p>
+      )}
       <div className="space-y-1.5 px-3">
-        {AUDIO_LIBRARY.filter((a) => a.group === g).map((a) => (
-          <div key={a.id} className="flex items-center gap-2 rounded-lg border border-line bg-panel2 px-2 py-1.5">
-            <button
-              onClick={() => preview(a.id)}
-              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-white/10 hover:bg-accent hover:text-on-accent"
-              title="Escuchar"
-            >
-              {playing === a.id ? <LuPause size={15} /> : <LuPlay size={15} />}
+        {filtered.map((file) => (
+          <div key={file.id} className="flex items-center gap-2 rounded-lg border border-line bg-panel2 p-2">
+            <button type="button" onClick={() => togglePreview(file)} title={playingId === file.id ? 'Detener vista previa' : 'Escuchar'}
+              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-hdr text-accent">
+              {playingId === file.id ? <LuPause size={16} /> : <LuPlay size={16} />}
             </button>
             <div className="min-w-0 flex-1">
-              <div className="truncate text-[13px]">{a.label}</div>
-              <div className="truncate text-[11px] text-muted">
-                {a.desc} · {a.duration >= 10 ? Math.round(a.duration) : a.duration.toFixed(1)} s
-              </div>
+              <div className="truncate text-[11px] font-medium">{file.name}</div>
+              <div className="truncate text-[10px] text-muted">{file.packName} · {file.filename.split('.').pop().toUpperCase()}</div>
             </div>
-            <button
-              onClick={() => add(a.id)}
-              disabled={busy === a.id}
-              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-accent text-on-accent disabled:opacity-60"
-              title="Añadir a la línea de tiempo"
-            >
-              {busy === a.id ? <LuLoader size={15} className="animate-spin" /> : <LuPlus size={16} />}
+            <button type="button" onClick={() => addCatalogAudio(file)}
+              className="rounded-md bg-accent px-2.5 py-1.5 text-[10px] font-semibold text-on-accent">
+              Añadir
             </button>
           </div>
         ))}
       </div>
-    </>
-  );
 
-  return (
-    <div className="overflow-y-auto h-full pb-3" onPointerLeave={() => {}}>
-      {group('music', 'Música')}
-      {group('sfx', 'Efectos de sonido')}
+      <section className="mb-4 mt-4">
+        <Title hint="Los audios que importes o añadas desde la biblioteca quedan guardados en este dispositivo">Mi biblioteca guardada</Title>
+        {loadingSaved ? (
+          <p className="px-3 py-3 text-[11px] text-muted">Cargando audios guardados…</p>
+        ) : savedAudio.length === 0 ? (
+          <p className="mx-3 rounded-lg bg-white/5 p-3 text-[11px] text-muted">Todavía no hay audios guardados.</p>
+        ) : (
+          <div className="space-y-2 px-3">
+            {savedAudio.map((audio) => (
+              <div key={audio.id} className="flex items-center gap-2 rounded-lg border border-line bg-panel2 p-2">
+                <LuMusic2 size={17} className="shrink-0 text-accent" />
+                <div className="min-w-0 flex-1">
+                  <div className="truncate text-[11px] font-medium">{audio.name}</div>
+                  <div className="text-[10px] text-muted">{audio.duration ? shortTime(audio.duration) : 'Audio guardado'} · {(audio.size / 1024 / 1024).toFixed(1)} MB</div>
+                </div>
+                <button type="button" onClick={async () => { await addSavedAudioToProject(audio.id); }}
+                  className="rounded-md bg-accent px-2.5 py-1.5 text-[10px] font-semibold text-on-accent">Añadir</button>
+                <button type="button" title="Eliminar de la biblioteca" onClick={async () => { await deleteAudioLibrary(audio.id); await refreshSaved(); }}
+                  className="rounded-md border border-line px-2 py-1.5 text-[10px] text-muted hover:text-white">×</button>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
+
+      <div className="mx-3 rounded-lg bg-white/5 p-3">
+        <p className="text-[10px] leading-relaxed text-muted">
+          Audios de Freesound con licencia CC0 incluidos en la instalación. También puedes importar tus propios archivos de audio.
+        </p>
+      </div>
+
+      <input
+        ref={inputRef}
+        type="file"
+        accept="audio/*"
+        multiple
+        className="hidden"
+        onChange={async (event) => {
+          if (event.target.files?.length) {
+            await importFiles(event.target.files);
+            await refreshSaved();
+          }
+          event.target.value = '';
+        }}
+      />
+      <button type="button" onClick={() => inputRef.current?.click()}
+        className="mx-3 mt-3 flex w-[calc(100%-1.5rem)] items-center justify-center gap-2 rounded-lg border border-line bg-hdr px-3 py-2 text-[12px] font-medium text-[#d7d7df] hover:border-accent/60">
+        <LuUpload size={15} /> Importar audio propio
+      </button>
     </div>
   );
 }

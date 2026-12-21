@@ -2,7 +2,7 @@
 import { loadAnim } from './anim.js';
 import { uid } from './time.js';
 import { addMedia, updateMedia, toast, getState, addAsset, mainEnd, seek, selectClip } from '../store/store.js';
-import { putBlob } from './db.js';
+import { putBlob, putAudioLibrary, getAudioLibrary } from './db.js';
 
 const EXT = {
   video: /\.(mp4|m4v|mov|webm|mkv|3gp|avi|ogv)$/i,
@@ -160,7 +160,7 @@ async function makePeaks(file, duration) {
   return { peaks, duration: buf.duration || duration };
 }
 
-export async function importFile(file) {
+export async function importFile(file, { saveToLibrary = true } = {}) {
   const kind = kindOf(file);
   if (!kind) throw new Error(`Formato no compatible: ${file.name}`);
   const url = URL.createObjectURL(file);
@@ -188,12 +188,32 @@ export async function importFile(file) {
     thumbs: kind === 'image' ? [url] : [],
     peaks: null,
   };
+  // Guarda primero el archivo original en IndexedDB. Así no se muestra como
+  // importado hasta que el archivo ya está almacenado de forma persistente.
+  const pid = getState().projectId;
+  if (!pid) {
+    URL.revokeObjectURL(url);
+    throw new Error('Abre o crea un proyecto antes de importar audio o medios');
+  }
+  try {
+    await putBlob(pid, id, file);
+    if (kind === 'audio' && saveToLibrary) {
+      await putAudioLibrary({ id, name: file.name || 'Audio', duration: item.duration, size: file.size, type: file.type || 'audio/*', created: Date.now(), blob: file });
+    }
+  } catch (e) {
+    URL.revokeObjectURL(url);
+    throw new Error('No se pudo guardar el archivo en LineCut. Comprueba el espacio disponible e inténtalo de nuevo.');
+  }
+
   addMedia(item);
 
-  // Copia del archivo en el almacenamiento de la app para poder reabrir el proyecto
-  const pid = getState().projectId;
-  if (pid) {
-    putBlob(pid, id, file).catch(() => toast('No hay espacio para guardar este medio en el proyecto'));
+  // Fuerza el guardado del proyecto después de almacenar el archivo, para que
+  // la biblioteca y el blob queden sincronizados incluso si se cierra pronto.
+  try {
+    const { saveNow } = await import('./projects.js');
+    await saveNow();
+  } catch {
+    toast('El medio se importó, pero no se pudo guardar el proyecto');
   }
   if (kind === 'image') {
     makeImagePoster(url).then((poster) => poster && updateMedia(id, { poster }));
@@ -237,4 +257,16 @@ export async function importFiles(fileList, { add } = {}) {
     toast(ids.length === 1 ? 'Añadido a la línea de tiempo' : `${ids.length} medios añadidos`);
   } else if (ids.length) toast(ids.length === 1 ? 'Medio importado' : `${ids.length} medios importados`);
   return ids;
+}
+
+
+// Recupera un audio de la biblioteca global y lo incorpora al proyecto abierto.
+export async function addSavedAudioToProject(id) {
+  const saved = await getAudioLibrary(id);
+  if (!saved?.blob) {
+    toast('No se pudo encontrar el audio guardado');
+    return null;
+  }
+  const file = new File([saved.blob], saved.name || 'Audio', { type: saved.type || saved.blob.type || 'audio/mpeg' });
+  return importFile(file, { saveToLibrary: false });
 }
