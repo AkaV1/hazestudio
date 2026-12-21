@@ -2,7 +2,7 @@ import { useRef, useState } from 'react';
 import { applySpeedRamp, speedAt, toast } from '../store/store.js';
 import { Section } from './ui.jsx';
 
-const PRESETS = [
+export const PRESETS = [
   { label: 'Cámara lenta al centro', pts: [[0, 1], [0.3, 1], [0.5, 0.25], [0.7, 1], [1, 1]] },
   { label: 'Frenazo', pts: [[0, 2.5], [0.55, 2], [0.8, 0.4], [1, 0.25]] },
   { label: 'Aceleración', pts: [[0, 0.4], [0.5, 1], [1, 3]] },

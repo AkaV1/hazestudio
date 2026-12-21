@@ -1,22 +1,25 @@
 import { useEffect, useRef, useState } from 'react';
-import { LuSend, LuSparkles, LuLoader, LuBrain } from 'react-icons/lu';
-import { runPrompt } from '../lib/assistant.js';
+import { LuSend, LuSparkles, LuLoader, LuBrain, LuSettings2 } from 'react-icons/lu';
+import { runPrompt } from '../lib/ai/agent.js';
+import { cloudReady, activeProvider } from '../lib/ai/config.js';
+import AiSettings from './AiSettings.jsx';
 import { LLM_MODELS, loadLlm, llmLoaded, applyBundledLlm, nativeStatus, nativeLoad } from '../lib/llm.js';
 import { bundled, markBundled } from '../lib/asr.js';
 
-const CHIPS = [
-  'Quita los silencios',
-  'Ponle subtítulos estilo MrBeast',
-  'Corta aquí',
-  'Velocidad 2x',
-  'Hazlo vertical',
-  'Filtro blanco y negro',
-  'Diagnóstico',
-];
 
 // la conversación se conserva al cerrar y abrir el panel
-let history = [{ who: 'ai', text: 'Hola, soy Haze, tu asistente de edición. Puedes charlar conmigo o pedirme cosas como «quita los silencios» o «ponle subtítulos estilo MrBeast».' }];
+let history = [{ who: 'ai', text: 'Hola, soy Haze. Cuéntame con tus palabras qué quieres hacer con tu video y lo hago, o pregúntame lo que quieras sobre edición.' }];
 let savedModel = (() => { try { return localStorage.getItem('hz_llm'); } catch { return null; } })(); // null = nunca elegido
+
+function AiHeader({ onBack }) {
+  return (
+    <div className="flex items-center gap-2 border-b border-line/70 px-3 py-2">
+      <LuBrain size={16} className="shrink-0 text-accent" />
+      <span className="flex-1 text-[12.5px] text-[#d7d7df]">Conectar una IA</span>
+      <button onClick={onBack} className="flex h-8 items-center rounded-full border border-line px-3 text-[12px]">Volver</button>
+    </div>
+  );
+}
 
 export function AssistantPanel() {
   const [msgs, setMsgs] = useState(history);
@@ -24,6 +27,7 @@ export function AssistantPanel() {
   const [busy, setBusy] = useState('');
   const [model, setModel] = useState(savedModel ?? ''); // '' = solo comandos
   const [, bump] = useState(0);
+  const [settings, setSettings] = useState(false);
   const [loadingLlm, setLoadingLlm] = useState('');
   const [native, setNative] = useState(false);
   const endRef = useRef(null);
@@ -91,23 +95,18 @@ export function AssistantPanel() {
     }
   };
 
+  if (settings) return <div className="flex h-full flex-col"><AiHeader onBack={() => setSettings(false)} /><AiSettings onDone={() => { setSettings(false); bump((n) => n + 1); }} /></div>;
+
   return (
     <div className="flex h-full flex-col">
       <div className="flex items-center gap-2 border-b border-line/70 px-3 py-2">
         <LuBrain size={16} className="shrink-0 text-accent" />
-        {native ? (
-          <span className="flex-1 text-[12.5px] text-[#d7d7df]">IA incluida en la app · puedes conversar con ella</span>
-        ) : (
-        <select
-          value={model}
-          onChange={(e) => pickModel(e.target.value)}
-          disabled={!!loadingLlm}
-          className="min-w-0 flex-1 rounded-md border border-line bg-app px-2 py-1.5 text-[12.5px]"
-        >
-          <option value="">Solo comandos (sin descargar nada)</option>
-          {Object.entries(LLM_MODELS).map(([k, m]) => <option key={k} value={k}>{m.label}</option>)}
-        </select>
-        )}
+        <span className="min-w-0 flex-1 truncate text-[12.5px] text-[#d7d7df]">
+          {cloudReady() ? `${activeProvider().label} · ${activeProvider().model}` : native ? 'IA incluida en la app' : 'Sin IA conectada'}
+        </span>
+        <button onClick={() => setSettings(!settings)} className="flex h-8 items-center gap-1.5 rounded-full border border-line px-3 text-[12px]">
+          <LuSettings2 size={14} /> {settings ? 'Volver' : 'Conectar IA'}
+        </button>
       </div>
       {loadingLlm && (
         <div className="flex items-center gap-2 px-3 py-1.5 text-[12px] text-accent"><LuLoader className="animate-spin" size={14} /> {loadingLlm}</div>
@@ -124,13 +123,6 @@ export function AssistantPanel() {
           <div className="flex items-center gap-2 text-[12px] text-muted"><LuLoader className="animate-spin" size={14} /> {busy}</div>
         )}
         <div ref={endRef} />
-      </div>
-      <div className="flex gap-1.5 overflow-x-auto px-3 pb-1.5">
-        {CHIPS.map((c) => (
-          <button key={c} onClick={() => send(c)} disabled={!!busy} className="shrink-0 rounded-full border border-line px-2.5 py-1 text-[12px] text-[#cfcfd8] active:bg-white/10 disabled:opacity-50">
-            {c}
-          </button>
-        ))}
       </div>
       <div className="flex items-center gap-2 border-t border-line/70 px-3 py-2">
         <LuSparkles size={16} className="shrink-0 text-accent" />

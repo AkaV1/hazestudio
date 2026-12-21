@@ -38,6 +38,14 @@ jobs:
       - name: Instalar dependencias
         run: bash scripts/ci-run.sh "npm install" npm install --no-audit --no-fund
 
+      - name: Biblioteca de audio (Freesound CC0, opcional)
+        env:
+          FREESOUND_API_KEY: ${{ secrets.FREESOUND_API_KEY }}
+        run: |
+          mkdir -p public/kenney-audio
+          printf '%s\n' '{"license":"CC0-1.0","total":0,"packs":[]}' > public/kenney-audio/manifest.json
+          python3 scripts/fetch-freesound-cc0.py
+
       - name: Compilar la web
         run: bash scripts/ci-run.sh "npm run build" npm run build
 

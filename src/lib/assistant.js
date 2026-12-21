@@ -3,8 +3,9 @@
 import {
   store, findClip, seek, undo, redo, splitAtPlayhead, deleteSelected, duplicateClip, setClipSpeed, patchGroup,
   applyFilter, applyTransition, detachAudio, cleanVoice, freezeFrame, addMarker, setProject, makeTextClip, insertClip, subtitleTrack, applySubtitles,
-  restyleSubtitles, removeSubtitles, replaceWithSegments, clipEnd,
+  restyleSubtitles, removeSubtitles, replaceWithSegments, clipEnd, applySpeedRamp,
 } from '../store/store.js';
+import { PRESETS as RAMP_PRESETS } from '../components/SpeedRamp.jsx';
 import { LUTS, TRANSITIONS, RATIOS } from './presets.js';
 import { SUB_STYLES, wordsFromSegments } from './subtitles.js';
 import { clipAudio16k, transcribeClip, voicedMask, diag, bundled } from './asr.js';
@@ -43,7 +44,42 @@ function needClip(loose = false) {
 
 const num = (v, d) => (Number.isFinite(Number(v)) ? Number(v) : d);
 
+const fmt = (t) => `${t.toFixed(1)}s`;
+
 export const ACTIONS = {
+  get_state: {
+    desc: 'estado del proyecto',
+    run: () => {
+      const s = store.getState();
+      const lines = [`Duración ${fmt(s.duration)}, cabezal en ${fmt(s.currentTime)}, formato ${s.project?.ratio || '?'}, subtítulos: ${subtitleTrack() ? 'sí' : 'no'}.`];
+      for (const t of s.tracks) {
+        if (!t.clips.length) continue;
+        lines.push(`Pista ${t.kind}${t.subs ? ' (subtítulos)' : ''}:`);
+        for (const c of [...t.clips].sort((a, b) => a.start - b.start).slice(0, 40)) {
+          lines.push(`  - id ${c.id} · ${c.type}${c.text ? ` «${String(c.text).slice(0, 30)}»` : ''}${s.media[c.mediaId]?.name ? ` (${s.media[c.mediaId].name})` : ''} · ${fmt(c.start)} a ${fmt(clipEnd(c))}${c.id === s.selectedId ? ' · SELECCIONADO' : ''}${c.speed && c.speed !== 1 ? ` · ${c.speed}x` : ''}`);
+        }
+      }
+      return lines.length > 1 ? lines.join('\n') : lines[0] + ' La línea de tiempo está vacía.';
+    },
+  },
+  select_clip: {
+    desc: 'seleccionar un clip por id',
+    run: ({ clip_id }) => {
+      const f = findClip(store.getState().tracks, clip_id);
+      if (!f) throw new Error('No existe ese clip');
+      store.setState({ selectedId: clip_id });
+      return `Clip ${f.clip.type} seleccionado`;
+    },
+  },
+  speed_ramp: {
+    desc: 'rampa de velocidad en el clip seleccionado',
+    run: ({ preset }) => {
+      const p = RAMP_PRESETS.find((x) => norm(x.label) === norm(String(preset))) || RAMP_PRESETS[0];
+      const d = applySpeedRamp(needClip(true).id, p.pts.map(([t, v]) => ({ t, v })));
+      if (!d) throw new Error('No se pudo aplicar la rampa a este clip');
+      return `Rampa «${p.label}» aplicada`;
+    },
+  },
   say: { desc: 'responder con un texto', run: ({ text }) => String(text || '') },
   diag: {
     desc: 'diagnóstico de la IA',
@@ -297,7 +333,7 @@ export async function runPrompt(text, { llmKey = null, ui } = {}) {
   if (!plan) {
     const native = (await nativeStatus()).available;
     if (!native && !llmKey) {
-      return 'Para charlar y entender frases libres necesito la IA: usa la versión del APK con IA incluida, o elige un modelo arriba. Mientras tanto entiendo órdenes como: «quita los silencios», «ponle subtítulos estilo MrBeast», «corta aquí», «velocidad 2x», «hazlo vertical».';
+      return 'Para conversar sin comandos necesito una IA: pulsa «Conectar IA» arriba y elige una (OpenAI, Claude, Gemini, OpenRouter, Groq, Ollama…) o usa el APK con IA incluida. Mientras tanto entiendo órdenes sencillas como «quita los silencios», «corta aquí», «velocidad 2x» o «hazlo vertical».';
     }
     const msgs = [{ role: 'system', content: SYSTEM(stateSummary()) }];
     for (const m of convo.slice(-6)) msgs.push(m);
